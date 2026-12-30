@@ -138,6 +138,9 @@ def _attempt_numeric(series: pd.Series) -> Tuple[pd.Series, float]:
 
 
 def _attempt_datetime(series: pd.Series) -> Tuple[pd.Series, float]:
+    # Numeric IDs and amounts otherwise parse as nanoseconds since 1970.
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]"), 0.0
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="Could not infer format, so each element will be parsed individually.*")
         parsed = pd.to_datetime(series, errors="coerce")
@@ -299,12 +302,14 @@ def infer_schema(df: pd.DataFrame, min_score: float = MIN_INFERENCE_SCORE) -> Tu
             else:
                 suggestions[target] = None
 
-        raise SchemaInferenceError(
-            "Unable to infer required columns: "
+        message = (
+            "Missing or unrecognized required columns: "
             + ", ".join(missing_targets)
-            + ". Please rename the relevant fields or supply mapping hints.",
-            details={"suggestions": suggestions},
+            + ". Add these columns or rename the matching headers in your file."
         )
+        if "TransactionDate" in missing_targets:
+            message += " Use valid dates in TransactionDate, for example 2024-01-31 (YYYY-MM-DD)."
+        raise SchemaInferenceError(message, details={"suggestions": suggestions})
 
     return mapping, scores
 
@@ -354,12 +359,14 @@ def infer_and_standardize_rfm(
 
     # Transaction dates
     parsed_dates, valid_date_ratio = _attempt_datetime(standardized["TransactionDate"])
-    invalid_dates = parsed_dates.isna().sum()
+    invalid_dates = int(parsed_dates.isna().sum())
+    if invalid_dates:
+        raise SchemaInferenceError(
+            f"Invalid or missing TransactionDate values in {invalid_dates} of {len(parsed_dates)} rows. "
+            "Correct the dates using a consistent format, for example 2024-01-31 (YYYY-MM-DD).",
+            details={"column": mapping["TransactionDate"], "invalid_rows": invalid_dates},
+        )
     standardized["TransactionDate"] = parsed_dates
-    msg = _summarise_invalid("Rows with unparseable TransactionDate", invalid_dates, len(standardized))
-    if msg:
-        diagnostics["warnings"].append(msg)
-        log.warning(msg)
 
     # Transaction amounts
     numeric_amounts, valid_amount_ratio = _attempt_numeric(standardized["TransactionAmount"])

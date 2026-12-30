@@ -110,6 +110,67 @@ class ProcessRFMIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(suggestions["TransactionAmount"])
         self.assertIn("best_column", suggestions["TransactionAmount"])
 
+    def _write_test_file(self, directory, extension, rows):
+        path = os.path.join(directory, f"transactions.{extension}")
+        frame = pd.DataFrame(rows)
+        if extension == "csv":
+            frame.to_csv(path, index=False)
+        else:
+            frame.to_excel(path, index=False)
+        return path
+
+    def _assert_field_error(self, response, field):
+        self.assertEqual(response.status_code, 400, response.get_data(as_text=True))
+        payload = response.get_json()
+        self.assertIn("error", payload)
+        message = "".join(payload["error"].lower().split())
+        self.assertIn(field.lower(), message)
+        return message
+
+    def test_invalid_dates_return_actionable_errors_for_csv_and_xlsx(self):
+        for extension in ("csv", "xlsx"):
+            for dates in (
+                ("2024-01-02", "not-a-date", "2024-01-04"),
+                ("not-a-date", "31/99/2024", "invalid"),
+                (1, 2, 3),
+            ):
+                with self.subTest(extension=extension, dates=dates):
+                    rows = [
+                        {
+                            "CustomerID": f"CUST-{index}",
+                            "TransactionDate": date,
+                            "TransactionAmount": 10 + index,
+                        }
+                        for index, date in enumerate(dates, start=1)
+                    ]
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        path = self._write_test_file(tmpdir, extension, rows)
+                        response = self._post_process_request(path, cluster_size=2)
+                    message = self._assert_field_error(response, "TransactionDate")
+                    self.assertIn("yyyy-mm-dd", message)
+
+    def test_missing_required_columns_return_field_guidance(self):
+        fields = ("CustomerID", "TransactionDate", "TransactionAmount")
+        rows = [
+            {
+                "CustomerID": f"CUST-{index}",
+                "TransactionDate": f"2024-01-0{index}",
+                "TransactionAmount": 10 + index,
+            }
+            for index in range(1, 4)
+        ]
+        for extension in ("csv", "xlsx"):
+            for field in fields:
+                with self.subTest(extension=extension, field=field):
+                    incomplete = [
+                        {key: value for key, value in row.items() if key != field}
+                        for row in rows
+                    ]
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        path = self._write_test_file(tmpdir, extension, incomplete)
+                        response = self._post_process_request(path, cluster_size=2)
+                    self._assert_field_error(response, field)
+
 
 if __name__ == "__main__":
     unittest.main()
